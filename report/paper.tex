@@ -1,0 +1,379 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage{lmodern,microtype,amsmath,amssymb,booktabs,array,xcolor}
+\usepackage[a4paper,margin=1.8cm,top=1.65cm,bottom=1.65cm]{geometry}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric}
+\usepackage{caption,titlesec,fancyhdr}
+\usepackage[hidelinks]{hyperref}
+\definecolor{navy}{HTML}{18374A}
+\definecolor{teal}{HTML}{177C78}
+\definecolor{blue}{HTML}{487A9F}
+\definecolor{amber}{HTML}{B66D24}
+\definecolor{light}{HTML}{EDF4F5}
+\definecolor{margincol}{HTML}{F7E8D0}
+\definecolor{spotcol}{HTML}{E4EFFA}
+\definecolor{yieldcol}{HTML}{E0F1E8}
+\definecolor{muted}{HTML}{53636D}
+\titleformat{\section}{\large\bfseries\color{navy}}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\normalsize\bfseries\color{navy}}{\thesubsection}{0.5em}{}
+\titlespacing*{\section}{0pt}{11pt}{4pt}
+\titlespacing*{\subsection}{0pt}{7pt}{3pt}
+\setlength{\parindent}{0pt}\setlength{\parskip}{4pt}
+\setlength{\abovedisplayskip}{5pt}\setlength{\belowdisplayskip}{5pt}
+\setlength{\abovedisplayshortskip}{4pt}\setlength{\belowdisplayshortskip}{4pt}
+\captionsetup{font=small,labelfont=bf,skip=4pt}
+\pagestyle{fancy}\fancyhf{}\fancyhead[L]{\scriptsize\color{muted} YIELD-ENHANCED BASIS TRADING}\fancyhead[R]{\scriptsize\color{muted} ALEKSEI ANNENKOV}
+\fancyfoot[R]{\small\thepage}\renewcommand{\headrulewidth}{0.3pt}\setlength{\headheight}{13pt}
+\tikzset{block/.style={draw=navy!45,rounded corners=3pt,align=center,font=\small,inner sep=5pt,minimum height=8mm},flow/.style={-{Latex[length=2mm]},semithick,draw=navy!75},decision/.style={diamond,aspect=3,draw=navy!55,align=center,font=\small,inner sep=1pt,fill=light},branch/.style={font=\scriptsize,fill=white,inner sep=1pt}}
+\newcommand{\takeaway}[1]{\par\noindent\colorbox{light}{\parbox{\dimexpr\linewidth-2\fboxsep\relax}{\small #1}}\par}
+\newcommand{\figcap}[1]{\captionof{figure}{#1}}
+\begin{document}
+\thispagestyle{plain}
+{\LARGE\bfseries\color{navy} Yield-Enhanced Spot--Perpetual Basis Trading\par}
+{\large Liquidity-Aware Collateral Management\par}
+\vspace{5pt}
+{\normalsize Aleksei Annenkov\par}
+\vspace{6pt}\hrule\vspace{6pt}
+\textbf{Abstract.} We extend dynamic collateral control for spot--perpetual basis trading by deploying a fraction of spot ETH in yield-generating protocols while retaining a liquid reserve. A delay-aware intervention rule and grid search select margin and protocol allocations. Hourly historical tests and a Fractal-DeFi replay show that the modeled Lido DEX-exit scenario raises annualized net returns from 8.23\% to 10.10\% in 2025 H2 and from 2.54\% to 4.38\% in 2026 H1, without higher initial leverage. Long withdrawal delays can cause risk violations or liquidation. Protocol yields and delays are scenario assumptions.
+
+\section{Motivation and baseline}
+A long spot position and an equal short perpetual position earn funding while approximately hedging price exposure. The original strategy~\cite{krestenko2026dynamic} rebalances margin to avoid short liquidation. Our extension earns additional yield on spot ETH, but must retain access to assets during emergencies.
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm,font=\small]
+\fill[margincol] (0,0) rectangle (4.4,.62);
+\fill[yieldcol] (4.4,0) rectangle (10.4,.62);
+\fill[spotcol] (10.4,0) rectangle (15.8,.62);
+\node at (2.2,.31) {Reduce basis}; \node at (6.2,.31) {Hold}; \node at (13.1,.31) {Increase if profitable};
+\foreach \x/\lab in {4.4/$\alpha_L$,7.4/$\alpha^\dagger$,10.4/$\alpha_U$}{\draw[navy] (\x,-.08)--(\x,.7);\node[above] at (\x,.7) {\lab};}
+\draw[flow] (0,-.17)--(15.8,-.17) node[right,font=\scriptsize] {$\alpha_t$};
+\end{tikzpicture}
+\figcap{Baseline collateral-control band (schematic, not to scale).}
+\end{center}
+\section{Yield-enhanced portfolio}
+Let $D$ be capital, $\alpha$ the margin fraction and $\beta$ the fraction of spot ETH deployed in a yield protocol.
+\begin{center}
+\begin{tikzpicture}
+\node[block,fill=black!4] (D) at (0,0) {Initial capital $D$};
+\node[block,fill=margincol,text width=34mm] (M) at (-4.2,-1.15) {Margin: $\alpha D$\\Short perpetual};
+\node[block,fill=spotcol,text width=38mm] (S) at (2,-1.15) {Long spot\\$(1-\alpha)D$};
+\node[block,fill=spotcol,text width=41mm] (R) at (-0.5,-2.5) {Liquid reserve\\$(1-\beta)(1-\alpha)D$};
+\node[block,fill=yieldcol,text width=41mm] (Y) at (4.4,-2.5) {Yield protocol\\$\beta(1-\alpha)D$};
+\draw[flow] (D.south) -- ++(0,-.17) -| (M.north);
+\draw[flow] (D.south) -- ++(0,-.17) -| (S.north);
+\draw[flow] (S.south) -- ++(0,-.18) -| (R.north);
+\draw[flow] (S.south) -- ++(0,-.18) -| (Y.north);
+\draw[<->,dashed,draw=black!65] (M.east) -- node[above,font=\scriptsize]{Hedge} (S.west);
+\end{tikzpicture}
+\figcap{Capital split. The short hedges both spot allocations at inception.}
+\end{center}
+\begin{equation}
+ L=\frac{1-\alpha}{\alpha},\qquad
+ R(\alpha,\beta;h)\approx (1-\alpha)D(\widetilde\kappa_h+\beta r_h).
+\end{equation}
+Here $L$ is initial short leverage; $\widetilde\kappa_h$ and $r_h$ are cumulative funding and protocol yield over $h$ (constant notionals, before costs). $\beta=0$ recovers the baseline. Accrued ETH rewards introduce residual delta until the hedge is reset at rebalancing.
+\subsection{Reserve-first rebalancing}
+\begin{center}
+\begin{tikzpicture}[node distance=2mm,scale=.88,transform shape]
+\node[block,fill=margincol,text width=46mm] (start) {Margin below lower boundary};
+\node[block,below=of start,text width=63mm,fill=spotcol] (use) {Sell available reserve as needed;\\reduce short and add margin};
+\node[decision,below=of use] (check) {Target restored?};
+\node[block,right=7mm of check,text width=39mm,fill=yieldcol] (withdraw) {Request missing tokens;\\on receipt, sell and\\reduce short / add margin};
+\node[block,below=3mm of check,text width=63mm,fill=yieldcol] (refill) {Withdraw tokens to refill reserve;\\redistribute rewards and reset hedge};
+\node[block,below=of refill,text width=46mm] (done) {Resume normal operation};
+\draw[flow] (start) -- (use);
+\draw[flow] (use) -- (check);
+\draw[flow] (check) -- node[branch,left]{Yes} (refill);
+\draw[flow] (check) -- node[branch,above]{No} (withdraw);
+\draw[flow] (withdraw.south) |- (refill.east);
+\draw[flow] (refill) -- (done);
+\end{tikzpicture}
+\figcap{Restore margin first; refill the reserve with withdrawn tokens. Monitor risk while withdrawals are pending.}
+\end{center}
+\clearpage
+\section{Capital allocation and optimization}
+\subsection{Reserve requirement and risk boundary}
+At lower boundary $a$, restoring target $\alpha$ requires selling $(\alpha-a)D$ of spot. Ignoring costs, rewards and price overshoot, the reserve covers one intervention if
+\begin{equation}
+ (1-\beta)(1-a)D\geq(\alpha-a)D
+ \quad\Longleftrightarrow\quad
+ \boxed{\beta\leq\frac{1-\alpha}{1-a}}.
+\end{equation}
+\begin{center}
+\begin{tikzpicture}[x=.155cm,y=.65cm,font=\small]
+\fill[margincol] (0,1) rectangle (20,1.85);\fill[spotcol] (20,1) rectangle (32.64,1.85);\fill[yieldcol] (32.64,1) rectangle (100,1.85);
+\node at (10,1.425) {Margin 20\%};\node[font=\scriptsize,align=center] at (26.32,1.425) {Reserve\\12.6\%};\node at (66.32,1.425) {Protocol 67.4\%};
+
+\draw[navy] (20,.89)--(20,.65)--(100,.65)--(100,.89);\node[below] at (60,.65) {Spot: 80\% of capital};
+\node[anchor=west,font=\scriptsize\color{muted}] at (0,0) {Illustration: $\alpha=20\%$, $a=5\%$; maximum $\beta=84.2\%$ of spot.};
+\end{tikzpicture}
+\end{center}
+Let $h_{\mathrm{liq}}$ be the baseline execution horizon and $\tau$ the additional withdrawal delay. Calculate the lower bounds from the baseline liquidation probability $\Pi_{\rm liq}$:
+\begin{equation}
+ a_0=\inf\{a:\Pi_{\rm liq}(a;h_{\rm liq})\leq\varepsilon_{\rm liq}\},\quad
+ a_\tau=\inf\{a:\Pi_{\rm liq}(a;h_{\rm liq}+\tau)\leq\varepsilon_{\rm liq}\}.
+\end{equation}
+\begin{center}
+\begin{tikzpicture}[font=\small,x=1cm,y=1cm]
+\node[block,fill=spotcol,text width=6.9cm] (a) at (-4,0) {Reserve sufficient: $\alpha_L=a_0$\\Risk horizon $h_{\rm liq}$};
+\node[block,fill=margincol,text width=6.9cm] (b) at (4,0) {Reserve insufficient / pending refill: $\alpha_L=a_\tau$\\Risk horizon $h_{\rm liq}+\tau$};
+\end{tikzpicture}
+\end{center}
+Check actual balances at every monitoring step; one-intervention coverage does not guarantee safety during repeated interventions.
+\subsection{Grid search}
+\begin{equation}
+ (\alpha^*,\beta^*)\in\arg\max_{(\alpha,\beta)\,\mathrm{admissible}}\frac{V_T(\alpha,\beta)-D}{D}.
+\end{equation}
+\begin{center}
+\begin{tikzpicture}[node distance=5mm]
+\node[block,fill=light,text width=34mm] (g) {Grid\\$\alpha$: 5--50\%, step 1 pp\\$\beta$: 0--100\%, step 5 pp};
+\node[block,right=of g,text width=36mm] (s) {Simulate\\Funding, yield, costs,\\withdrawals};
+\node[block,right=of s,fill=margincol,text width=35mm] (r) {Reject failures\\Risk limits, margin,\\liquidation};
+\node[block,right=of r,fill=yieldcol,text width=33mm] (o) {Best net return\\Freeze for testing};
+\draw[flow] (g)--(s);\draw[flow] (s)--(r);\draw[flow] (r)--(o);
+\end{tikzpicture}
+\end{center}
+Include the exact baseline target; require the baseline target risk constraint, venue initial margin and $\alpha>\alpha_L$. The standalone simulator selects allocations; Fractal-DeFi replays the selected configurations.
+\section{Experimental setup}
+Hourly Binance ETH/USDT prices and Hyperliquid funding~\cite{marketdata}; one missing funding observation in calibration is set to zero.
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm,font=\small]
+\foreach \x/\t/\s/\c in {0/2024 H2/Calibration/blue!18,4/2025 H1/Grid search/blue!30,8/2025 H2/Test 1/yieldcol,12/2026 H1/Test 2/yieldcol}{
+\node[above,font=\bfseries] at (\x+1.9,.65) {\t};\fill[\c,rounded corners=2pt] (\x,0) rectangle (\x+3.8,.62);\node at (\x+1.9,.31) {\s};}
+\end{tikzpicture}
+\figcap{Frozen parameters use only the first two periods for selection.}
+\end{center}
+\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}ll ll@{}}
+\toprule
+Capital & \$100,000 & Maintenance margin & 2\%\\
+Volatility (annual) & 66.23\% $\times$ 1.5 stress & Execution horizon & 3 h\\
+Target / lower risk & $10^{-3}$ / $10^{-4}$ & Basis / protocol costs & 20 bps / \$1\\
+Original target / lower & 17.28\% / 8.71\% & Upper trigger horizon & 14 days\\
+\bottomrule
+\end{tabular*}
+\normalsize
+\par Hourly mark-to-market; liquidation checked at price highs. The upper trigger retains the funding-only baseline rule. Returns are net of modeled costs, before final unwinding. Protocol APYs and delays are fixed scenarios, not observed historical ETH yields or guaranteed exit bounds. Staking rates 3.1\% and 6.2\% are motivated by~\cite{leveraged}; the latter is synthetic, without additional leverage.
+\clearpage
+\section{Results: 2025 H2}
+
+\begin{center}\small
+\captionof{table}{Frozen allocations and first out-of-sample results (rates in \%).}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrl@{}}
+\toprule
+Scenario & APY & Delay & $\alpha^*$ & $\beta^*$ & Net & Ann. & Status \\
+\midrule
+Original dynamic & 0 & 0 h & 17.28 & 0 & 4.07 & 8.23 & OK \\
+Tuned dynamic & 0 & 0 h & 23 & 0 & 3.84 & 7.75 & OK \\
+Fixed-size hedge & 0 & 0 h & 17.28 & 0 & -- & -- & Liq. \\
+\midrule
+Aave (Arbitrum) & 1 & 6 h & 21 & 85 & 4.24 & 8.58 & OK \\
+Aave (Ethereum) & 1.5 & 6 h & 21 & 85 & 4.38 & 8.88 & OK \\
+Morpho & 2 & 24 h & 21 & 85 & 4.64 & 9.42 & OK \\
+Rocket Pool (DEX) & 2.5 & 1 h & 21 & 95 & 4.78 & 9.70 & OK \\
+\textbf{Lido (DEX)} & 3.1 & 1 h & 21 & 95 & 4.97 & \textbf{10.10} & OK \\
+Lido (redemption) & 3.1 & 60 d & 18 & 75 & -- & -- & Liq. \\
+Synthetic A & 6.2 & 24 h & 21 & 85 & 5.59 & 11.39 & OK \\
+Synthetic B & 10 & 72 h & 19 & 75 & 6.76 & 13.85 & Risk \\
+Synthetic C & 15 & 7 d & 20 & 75 & 8.40 & 17.35 & Risk \\
+\bottomrule
+\end{tabular*}
+\end{center}
+{\footnotesize Liq. = liquidation; Risk = lower boundary reached or exceeded target; OK = neither event observed. Annualized returns extrapolate period returns.}\par
+\takeaway{\textbf{Lido (DEX):} +1.87 pp annualized return vs. original baseline, with lower initial short leverage (3.76$\times$ vs. 4.79$\times$). Long-delay redemption liquidates; Synthetic B/C breach the operating band.}
+\subsection{Risk and execution metrics}
+\begin{center}\small
+\captionof{table}{Selected test metrics. Turnover = one-leg-equivalent notional / initial capital; Sharpe from daily returns, zero risk-free rate.}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+Scenario & PnL (USD) & Sharpe & MDD (\%) & Turnover & Costs (USD) \\
+\midrule
+Original dynamic & 4,069 & 16.24 & 0.166 & 1.80 & 360 \\
+Tuned dynamic & 3,835 & 15.80 & 0.155 & 1.23 & 245 \\
+Aave (Arbitrum) & 4,237 & 16.39 & 0.158 & 1.77 & 361 \\
+Lido (DEX) & 4,969 & 17.45 & 0.158 & 1.79 & 368 \\
+Synthetic A & 5,589 & 16.51 & 0.160 & 1.25 & 256 \\
+\bottomrule
+\end{tabular*}
+\end{center}
+\subsection{Sensitivity to protocol APY and withdrawal delay}
+\begin{center}
+\begin{tikzpicture}[x=1.5cm,y=.49cm,font=\small]
+\node[font=\small\bfseries] at (3.5,1.55) {Protocol APY};
+\node at (0,.85) {0\%};
+\node at (1,.85) {1\%};
+\node at (2,.85) {2\%};
+\node at (3,.85) {3\%};
+\node at (4,.85) {5\%};
+\node at (5,.85) {7.5\%};
+\node at (6,.85) {10\%};
+\node at (7,.85) {15\%};
+\node[anchor=east] at (-.52,0) {0 h};
+\node[fill=teal!5,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (0,0) {0};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (1,0) {100};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (2,0) {100};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (3,0) {100};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (4,0) {100};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (5,0) {100};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (6,0) {100};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (7,0) {100};
+\node[anchor=east] at (-.52,-1) {1 h};
+\node[fill=teal!5,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (0,-1) {0};
+\node[fill=teal!35,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (1,-1) {95};
+\node[fill=teal!35,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (2,-1) {95};
+\node[fill=teal!35,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (3,-1) {95};
+\node[fill=teal!35,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (4,-1) {95};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (5,-1) {100};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (6,-1) {100};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (7,-1) {100};
+\node[anchor=east] at (-.52,-2) {3 h};
+\node[fill=teal!5,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (0,-2) {0};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (1,-2) {100};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (2,-2) {100};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (3,-2) {100};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (4,-2) {100};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (5,-2) {100};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (6,-2) {100};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (7,-2) {100};
+\node[anchor=east] at (-.52,-3) {6 h};
+\node[fill=teal!5,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (0,-3) {0};
+\node[fill=teal!32,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (1,-3) {85};
+\node[fill=teal!32,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (2,-3) {85};
+\node[fill=teal!32,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (3,-3) {85};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (4,-3) {100};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (5,-3) {100};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (6,-3) {100};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (7,-3) {100};
+\node[anchor=east] at (-.52,-4) {12 h};
+\node[fill=teal!5,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (0,-4) {0};
+\node[fill=teal!32,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (1,-4) {85};
+\node[fill=teal!32,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (2,-4) {85};
+\node[fill=teal!32,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (3,-4) {85};
+\node[fill=teal!32,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (4,-4) {85};
+\node[fill=teal!32,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (5,-4) {85};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (6,-4) {100};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (7,-4) {100};
+\node[anchor=east] at (-.52,-5) {24 h};
+\node[fill=teal!5,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (0,-5) {0};
+\node[fill=teal!32,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (1,-5) {85};
+\node[fill=teal!32,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (2,-5) {85};
+\node[fill=teal!32,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (3,-5) {85};
+\node[fill=teal!32,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (4,-5) {85};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (5,-5) {100};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (6,-5) {100};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (7,-5) {100};
+\node[anchor=east] at (-.52,-6) {72 h};
+\node[fill=teal!5,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (0,-6) {0};
+\node[fill=amber!25,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (1,-6) {75*};
+\node[fill=amber!25,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (2,-6) {75*};
+\node[fill=amber!25,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (3,-6) {75*};
+\node[fill=amber!25,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (4,-6) {75*};
+\node[fill=amber!25,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (5,-6) {75*};
+\node[fill=amber!25,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (6,-6) {75*};
+\node[fill=teal!37,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (7,-6) {100};
+\node[anchor=east] at (-.52,-7) {168 h};
+\node[fill=teal!5,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (0,-7) {0};
+\node[fill=amber!25,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (1,-7) {75*};
+\node[fill=amber!25,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (2,-7) {75*};
+\node[fill=amber!25,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (3,-7) {75*};
+\node[fill=amber!25,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (4,-7) {75*};
+\node[fill=amber!25,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (5,-7) {75*};
+\node[fill=amber!25,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (6,-7) {75*};
+\node[fill=amber!25,draw=white,minimum width=1.5cm,minimum height=.49cm,inner sep=0pt] at (7,-7) {75*};
+
+\node[anchor=west,font=\scriptsize] at (-.45,-8) {\textcolor{teal}{\rule{7pt}{7pt}}\ admissible test\qquad\textcolor{amber}{\rule{7pt}{7pt}}\ * operational risk failure};
+\end{tikzpicture}
+\figcap{Calibration-optimal protocol allocation $\beta$ (\%); asterisks mark test failures.}
+\end{center}
+\textbf{43 of 56} positive-yield scenarios pass and outperform the original baseline; 13 violate the band condition. No sensitivity-grid scenario is liquidated. Longer delays generally require more reserve, but the optimum is path-dependent.
+\clearpage
+\section{Results: 2026 H1 and conclusion}
+Frozen = original allocations; walk-forward = reselect on 2025 H2; robust = also pass both training quarters and joint stress (40 bps, doubled delay). All 34 nominal configurations pass the 2026 H1 Fractal-DeFi 1.3.2 replay (Python 3.12); comparable completed runs agree with the standalone simulator~\cite{fractal_defi}.
+\begin{center}\small
+\captionof{table}{Annualized net returns (\%); -- = not evaluated.}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
+\toprule
+Scenario & Frozen & Walk-forward & Robust \\
+\midrule
+Original dynamic & 2.54 & 1.94 & -- \\
+Tuned dynamic & 2.12 & 1.98 & 1.98 \\
+Fixed-size hedge & 2.27 & 2.20 & -- \\
+Aave (Arbitrum) & 3.11 & 2.29 & 2.29 \\
+Aave (Ethereum) & 3.35 & 2.47 & 2.47 \\
+Morpho & 3.58 & 2.43 & 2.43 \\
+Rocket Pool (DEX) & 4.00 & 2.89 & 2.89 \\
+\textbf{Lido (DEX)} & \textbf{4.38} & 3.12 & 3.12 \\
+Lido (redemption) & 3.78 & 2.57 & 2.57 \\
+Synthetic A & 5.63 & 4.26 & 3.83 \\
+Synthetic B & 7.85 & 4.88 & 4.88 \\
+Synthetic C & 9.95 & 6.24 & 5.34 \\
+\bottomrule
+\end{tabular*}
+\end{center}
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=.32cm,font=\small]
+\foreach \y in {0,2,4,6,8,10}{\draw[black!14] (0,\y)--(10.3,\y);\node[anchor=east,font=\scriptsize] at (-.1,\y) {\y\%};}
+\foreach \x/\v/\c in {1.0/8.23/blue,2.1/10.10/teal,5.3/2.54/blue,6.4/4.38/teal,7.5/3.28/amber}{\fill[\c] (\x,0) rectangle (\x+.87,\v);\node[above,font=\scriptsize\bfseries] at (\x+.435,\v) {\v};}
+\node[below] at (2,0) {2025 H2};\node[below] at (6.85,0) {2026 H1};
+\node[anchor=west,align=left,font=\scriptsize] at (10.55,7.5) {\textcolor{blue}{\rule{8pt}{8pt}}\ Original basis\\[3pt]\textcolor{teal}{\rule{8pt}{8pt}}\ Frozen Lido (DEX)\\[3pt]\textcolor{amber}{\rule{8pt}{8pt}}\ Historical Aave USDC};
+\end{tikzpicture}
+\figcap{Annualized net return. Historical USDC benchmark uses Fractal's native SimpleLendingEntity; ETH protocol yields are modeled.}
+\end{center}
+\takeaway{Frozen Lido beats original basis in both periods and historical USDC (3.28\%) in 2026 H1. Walk-forward Lido (3.12\%) does not beat USDC. Recalibration is not always beneficial.}
+2026 H1: frozen Lido vs. original basis has MDD 0.207\% vs. 0.199\%, Sharpe 10.98 vs. 7.19. Historical USDC ends at \$101,613.48; fixed 3/5/7\% controls are also tested (frozen Lido exceeds only 3\%). Full independent stress outputs are unavailable.
+\subsection*{Conclusion and limitations}
+Yield deployment can improve simulated basis returns without increasing initial leverage. Withdrawal latency limits feasible allocations; long delays can exhaust the reserve. Equal spot/perpetual prices, fixed protocol yields and delays, simplified costs and no protocol losses limit realism. Fractal parity confirms implementation agreement, not independent economic validation or guaranteed risk limits.
+\clearpage
+\appendix
+\section{Baseline formulas}
+
+The original framework~\cite{krestenko2026dynamic} allocates $M_0=\alpha D$ to margin and $Q=(1-\alpha)D/p_0$ to spot; the short is $-Q$ when $f_t=p_t$. Ignoring funding in the liquidation calculation, with maintenance margin fraction $\theta_F$:
+\begin{equation}
+ z(\alpha)=\frac{1}{(1+\theta_F)(1-\alpha)},\qquad
+ \Pi_{\mathrm{liq}}(\alpha;h)=\Pr\!\left(\max_{0\leq t\leq h}\frac{p_t}{p_0}\geq z(\alpha)\right).
+\end{equation}
+Under geometric Brownian motion, $m=\mu-\sigma^2/2$ and $\Phi$ is the standard normal CDF. For $z>1$,
+\begin{equation}
+ \Pi_{\mathrm{liq}}(\alpha;h)=\Phi\!\left(\frac{mh-\ln z}{\sigma\sqrt h}\right)
+ +z^{2m/\sigma^2}\Phi\!\left(\frac{-mh-\ln z}{\sigma\sqrt h}\right),
+\end{equation}
+and for $z\leq1$, the probability is one. The baseline boundaries are
+\begin{align}
+ \alpha^\dagger&=\inf\{a:\Pi_{\mathrm{liq}}(a;h)\leq\varepsilon\},\\
+ \alpha_L&=\inf\{a:\Pi_{\mathrm{liq}}(a;h_{\mathrm{liq}})\leq\varepsilon_{\mathrm{liq}}\},\\
+ \alpha_U&=\alpha^\dagger+\frac{K_{\mathrm{reb}}}{D\widetilde\kappa_h}.
+\end{align}
+The upper trigger requires positive expected funding and an attainable boundary. With derivative equity $V_t^F$, total portfolio value $V_t$ and estimated cost $K_{\mathrm{reb}}$,
+\begin{equation}
+ \alpha_t=V_t^F/V_t,\qquad q_t^\star=V_t|\alpha_t-\alpha^\dagger|.
+\end{equation}
+The extension substitutes the chosen $\alpha$ for $\alpha^\dagger$ in the operating rules. The original paper reports ETH APYs of 10.03\% (Binance) and 18.25\% (Hyperliquid) on a different sample; our comparison re-evaluates the rule on common data.
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=.65cm,font=\small]
+\node[anchor=east] at (-.2,1.5) {Original};\node[anchor=east] at (-.2,0) {Extended};
+\fill[margincol] (0,1) rectangle (2.42,2);\fill[spotcol] (2.42,1) rectangle (14,2);
+\node at (1.21,1.5) {17.28\%};\node at (8.21,1.5) {82.72\% liquid spot};
+\fill[margincol] (0,-.5) rectangle (2.94,.5);\fill[spotcol] (2.94,-.5) rectangle (3.493,.5);\fill[yieldcol] (3.493,-.5) rectangle (14,.5);
+\node at (1.47,0) {21\%};\node at (8.746,0) {75.05\% protocol};
+\draw[navy] (3.216,-.5)--(3.216,-.9)--(5,-.9);\node[anchor=west] at (5,-.9) {3.95\% liquid reserve};
+\end{tikzpicture}
+\figcap{Initial allocation of the original baseline vs. the selected Lido DEX scenario.}
+\end{center}
+\begin{thebibliography}{9}
+\small
+\bibitem{krestenko2026dynamic}
+A.~Krestenko, M.~Butov, R.~Berezovskiy, and D.~Bolotin,
+``Dynamic Collateral Control for Permissionless Spot Perpetual Basis Trading,''
+\emph{arXiv:2605.05089}, 2026.
+\url{https://arxiv.org/abs/2605.05089}.
+\bibitem{fractal_defi}
+Logarithm Labs, \emph{Fractal-DeFi}, Python research library.
+\url{https://github.com/Logarithm-Labs/fractal-defi}.
+\bibitem{leveraged}
+\emph{Leveraged Positions on Decentralized Lending Platforms}, arXiv:2601.14005, 2026. \url{https://arxiv.org/abs/2601.14005}.
+\bibitem{marketdata}
+Binance public market data, \url{https://data-api.binance.vision};
+Hyperliquid API, \url{https://api.hyperliquid.xyz/info}.
+\end{thebibliography}
+\end{document}

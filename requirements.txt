@@ -1,0 +1,10 @@
+# Python 3.12; install with python -m pip install -r requirements.txt
+numpy
+pandas
+scipy
+matplotlib
+requests
+numba
+jupyter
+ipykernel
+fractal-defi @ git+https://github.com/Logarithm-Labs/fractal-defi.git@v1.3.2
